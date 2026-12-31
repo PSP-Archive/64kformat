@@ -1,6 +1,8 @@
 #ifndef HWDETECT_H
 #define HWDETECT_H
 
+#include "cfw.h"
+
 #define TACHYON_0x00140000 0x00140000
 #define TACHYON_0x00200000 0x00200000
 #define TACHYON_0x00300000 0x00300000
@@ -16,6 +18,7 @@ extern char hw_model[64];
 extern int hw_tachyon;
 extern int hw_baryon;
 extern int hw_pommel;
+extern CfwInfo hw_cfw;
 
 void hwdetect_run(void);
 
