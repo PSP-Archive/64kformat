@@ -1,4 +1,3 @@
-/* Formats ms0:/64ktest.img with the code of the release. For PPSSPP. */
 #include "../card.h"
 #include <pspkernel.h>
 #include <stdio.h>
@@ -14,8 +13,7 @@ PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER);
 static uint8_t work[FAT32_WORK_SIZE] __attribute__((aligned(64)));
 static uint8_t expected[FAT32_WORK_SIZE] __attribute__((aligned(64)));
 
-/* PPSSPP v1.20.4 refuses seeks past 4 GB, which the check of the last sector
- * needs. psp_probe covers it on a real PSP. */
+/* ppsspp cant seek past 4 gb */
 static int read_image(void *ctx, uint32_t lba, void *buffer, uint32_t sectors) {
   if (lba >= 0x100000000 / SECTOR_SIZE)
     return 0;

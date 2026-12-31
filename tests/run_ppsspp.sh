@@ -1,7 +1,5 @@
 #!/bin/bash
-# Formats a 32 GiB image with the PSP build in PPSSPP and compares it byte for
-# byte with the image the host build makes.
-# Usage: tests/run_ppsspp.sh PPSSPP BUILD_DIR
+# run_ppsspp.sh PPSSPP BUILD_DIR
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -13,7 +11,7 @@ WAIT_SECONDS=40
 trap 'kill $(jobs -p) 2>/dev/null || true; wait 2>/dev/null || true; rm -rf "$TMP"' EXIT
 
 gcc -w -std=gnu11 -O1 -c "$ROOT/tests/legacy/format_2025.c" -o "$TMP/legacy.o"
-gcc -w -std=gnu11 -O1 "$ROOT/tests/test_fat32.c" "$ROOT/fat32.c" \
+gcc -w -std=gnu11 -O1 "$ROOT/tests/test_fat32.c" "$ROOT/fat32.c" "$ROOT/tree.c" \
   "$ROOT/cfw.c" "$TMP/legacy.o" -o "$TMP/test_fat32"
 
 # PPSSPP keeps ms0: in the parent of PSP.

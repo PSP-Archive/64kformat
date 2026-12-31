@@ -8,7 +8,7 @@ option(BUILD_TESTS "Build the PSP test programs" OFF)
 
 add_compile_options(-Os -G0 -Wall -Wextra -Wno-unused-parameter)
 
-add_executable(64kformat main.c card.c cfw.c fat32.c hwdetect.c)
+add_executable(64kformat main.c card.c cfw.c fat32.c hwdetect.c tree.c)
 target_link_libraries(64kformat pspsdk pspctrl pspge pspdisplay pspdebug psppower pspexploit)
 
 create_pbp_file(
@@ -21,13 +21,13 @@ create_pbp_file(
 )
 
 if(BUILD_TESTS)
-    add_executable(psp_image tests/psp_image.c card.c fat32.c)
+    add_executable(psp_image tests/psp_image.c card.c fat32.c tree.c)
     create_pbp_file(
         TARGET psp_image
         TITLE "64kformat image test"
         OUTPUT_DIR ${CMAKE_BINARY_DIR}/psp_image_eboot
     )
-    add_executable(psp_probe tests/psp_probe.c card.c cfw.c fat32.c hwdetect.c)
+    add_executable(psp_probe tests/psp_probe.c card.c cfw.c fat32.c hwdetect.c tree.c)
     target_link_libraries(psp_probe pspsdk pspexploit)
     create_pbp_file(
         TARGET psp_probe

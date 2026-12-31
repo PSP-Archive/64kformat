@@ -1,4 +1,4 @@
-const char *readme_text =
+static const char readme_text[] =
 "   64kformat by koutsie   \n"
 "   Version " __DATE__ "   \n"
 "   https://the-sauna.icu/64kformat/   \n"

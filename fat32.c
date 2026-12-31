@@ -4,9 +4,10 @@
  * https://wiki.osdev.org/FAT
  */
 #include "fat32.h"
+#include "tree.h"
 #include <string.h>
 
-/* Sectors 1 to 499 stay free for the DC-ARK IPL. */
+/* 1-499 free for the dc-ark ipl */
 #define PARTITION_START 500
 #define END_MARGIN 64
 #define SECTORS_PER_CLUSTER 128
@@ -14,7 +15,6 @@
 #define FAT_COUNT 2
 #define FAT_ENTRY_SIZE 4
 #define ENTRIES_PER_SECTOR (SECTOR_SIZE / FAT_ENTRY_SIZE)
-/* FAT[0] and FAT[1] hold no cluster. */
 #define FAT_RESERVED_ENTRIES 2
 #define ROOT_CLUSTER 2
 #define MIN_CLUSTERS 65536
@@ -24,6 +24,13 @@
 #define MBR_ENTRY 446
 #define PARTITION_FAT32_LBA 0x0C
 #define END_OF_CHAIN 0x0FFFFFFF
+#define ENTRY_SIZE 32
+#define ATTR_FOLDER 0x10
+#define ATTR_FILE 0x20
+#define ATTR_LONG_NAME 0x0F
+#define LAST_LONG_ENTRY 0x40
+#define LOWERCASE_NAME 0x18
+#define DATE_1980_01_01 0x0021
 
 static uint32_t get_le32(const uint8_t *p) {
   return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -61,6 +68,9 @@ int fat32_geometry(uint32_t old_start, uint32_t old_sectors,
   layout->old_sectors = old_sectors;
   layout->start = PARTITION_START;
   layout->sectors = (uint32_t)old_end - PARTITION_START - END_MARGIN;
+  /* already formatted by us */
+  if (old_start == PARTITION_START)
+    layout->sectors = old_sectors;
 
   uint32_t usable = layout->sectors - RESERVED_SECTORS;
   uint32_t bytes_per_cluster = SECTORS_PER_CLUSTER * SECTOR_SIZE;
@@ -95,7 +105,7 @@ static void edit_mbr(Fat32Layout *layout) {
   uint8_t *entry = &layout->mbr[MBR_ENTRY];
 
   entry[0] = 0x80;
-  /* The partition is addressed by LBA. All ones marks CHS as unused. */
+  /* chs unused */
   memset(&entry[1], 0xFF, 3);
   entry[4] = PARTITION_FAT32_LBA;
   memset(&entry[5], 0xFF, 3);
@@ -111,7 +121,6 @@ int fat32_plan(const Fat32Disk *disk, uint32_t volume_id, Fat32Layout *layout,
 
   if (disk->read(disk->ctx, 0, work, 1) < 0)
     return FAT32_ERR_READ;
-  /* A boot sector in place of the MBR has code where the table should be. */
   if (!has_signature(work) || work[MBR_ENTRY + 4] == 0 ||
       (work[MBR_ENTRY] & 0x7F) != 0)
     return FAT32_ERR_NO_MBR;
@@ -123,7 +132,7 @@ int fat32_plan(const Fat32Disk *disk, uint32_t volume_id, Fat32Layout *layout,
   if (disk->read(disk->ctx, old_start, work, 1) < 0)
     return FAT32_ERR_READ;
   uint32_t old_sectors = get_le32(&work[32]);
-  /* exFAT and NTFS keep something else at offset 32. */
+  /* exfat / ntfs */
   if (!has_signature(work) || work[11] != 0x00 || work[12] != 0x02 ||
       old_sectors == 0)
     return FAT32_ERR_NO_FAT;
@@ -132,7 +141,7 @@ int fat32_plan(const Fat32Disk *disk, uint32_t volume_id, Fat32Layout *layout,
   if (error)
     return error;
 
-  /* A wrong size would put the end of the partition past the card. */
+  /* last sector has to exist */
   if (disk->read(disk->ctx, layout->start + layout->sectors - 1, work, 1) < 0)
     return FAT32_ERR_CARD_END;
 
@@ -158,38 +167,131 @@ static void build_boot_sector(const Fat32Layout *layout, uint8_t *sector) {
   put_le32(&sector[44], ROOT_CLUSTER);
   put_le16(&sector[48], FSINFO_SECTOR);
   put_le16(&sector[50], BACKUP_BOOT_SECTOR);
-  sector[64] = 0x80;           /* first hard disk */
-  sector[66] = 0x29;           /* the next three fields are present */
+  sector[64] = 0x80;           /* drive number */
+  sector[66] = 0x29;           /* ext boot signature */
   put_le32(&sector[67], layout->volume_id);
   memcpy(&sector[71], "NO NAME    ", 11);
   memcpy(&sector[82], "FAT32   ", 8);
   put_signature(sector);
 }
 
+static int has_cluster(uint32_t index) {
+  return !TREE[index].text || TREE[index].text[0];
+}
+
+static uint32_t clusters_before(uint32_t index) {
+  uint32_t count = 0;
+  for (uint32_t i = 0; i < index; i++)
+    count += has_cluster(i);
+  return count;
+}
+
+static uint32_t cluster_of(uint32_t index) {
+  return has_cluster(index) ? ROOT_CLUSTER + clusters_before(index) : 0;
+}
+
+static void build_entry(uint8_t *entry, const char *name, uint8_t attributes,
+                        uint32_t cluster, uint32_t size) {
+  memcpy(&entry[0], name, 11);
+  entry[11] = attributes;
+  if (attributes == ATTR_FILE)
+    entry[12] = LOWERCASE_NAME;
+  put_le16(&entry[16], DATE_1980_01_01); /* created */
+  put_le16(&entry[18], DATE_1980_01_01); /* read */
+  put_le16(&entry[20], cluster >> 16);
+  put_le16(&entry[24], DATE_1980_01_01); /* written */
+  put_le16(&entry[26], cluster);
+  put_le32(&entry[28], size);
+}
+
+static uint8_t short_name_sum(const char *name) {
+  uint8_t sum = 0;
+  for (int i = 0; i < 11; i++)
+    sum = (uint8_t)((sum << 7) | (sum >> 1)) + (uint8_t)name[i];
+  return sum;
+}
+
+static void build_long_name(uint8_t *entry, const TreeEntry *item) {
+  static const uint8_t places[] = {1,  3,  5,  7,  9,  14, 16,
+                                   18, 20, 22, 24, 28, 30};
+  uint32_t length = strlen(item->long_name);
+
+  entry[0] = LAST_LONG_ENTRY | 1;
+  entry[11] = ATTR_LONG_NAME;
+  entry[13] = short_name_sum(item->name);
+  for (uint32_t i = 0; i < sizeof(places); i++)
+    put_le16(&entry[places[i]],
+             i < length ? (uint8_t)item->long_name[i] : i == length ? 0 : 0xFFFF);
+}
+
+static void build_folder(uint32_t index, uint8_t *sector) {
+  uint8_t *entry = sector;
+
+  if (index) {
+    uint32_t parent = TREE[index].parent;
+    build_entry(entry, ".          ", ATTR_FOLDER, cluster_of(index), 0);
+    entry += ENTRY_SIZE;
+    build_entry(entry, "..         ", ATTR_FOLDER,
+                parent ? cluster_of(parent) : 0, 0);
+    entry += ENTRY_SIZE;
+  }
+  for (uint32_t i = 1; i < TREE_COUNT; i++) {
+    if (TREE[i].parent != index)
+      continue;
+    if (TREE[i].long_name) {
+      build_long_name(entry, &TREE[i]);
+      entry += ENTRY_SIZE;
+    }
+    const char *text = TREE[i].text;
+    build_entry(entry, TREE[i].name, text ? ATTR_FILE : ATTR_FOLDER,
+                cluster_of(i), text ? strlen(text) : 0);
+    entry += ENTRY_SIZE;
+  }
+}
+
+static void build_data(uint32_t number, uint8_t *sector) {
+  uint32_t cluster = ROOT_CLUSTER + number / SECTORS_PER_CLUSTER;
+  uint32_t offset = number % SECTORS_PER_CLUSTER * SECTOR_SIZE;
+
+  for (uint32_t i = 0; i < TREE_COUNT; i++) {
+    if (cluster_of(i) != cluster)
+      continue;
+    const char *text = TREE[i].text;
+    if (!text) {
+      if (offset == 0)
+        build_folder(i, sector);
+    } else if (offset < strlen(text)) {
+      uint32_t left = strlen(text) - offset;
+      memcpy(sector, text + offset, left < SECTOR_SIZE ? left : SECTOR_SIZE);
+    }
+    return;
+  }
+}
+
 static void build_fsinfo(const Fat32Layout *layout, uint8_t *sector) {
   memcpy(&sector[0], "RRaA", 4);
   memcpy(&sector[484], "rrAa", 4);
-  put_le32(&sector[488], layout->clusters - 1); /* the root takes one */
-  put_le32(&sector[492], ROOT_CLUSTER + 1);
+  put_le32(&sector[488], layout->clusters - clusters_before(TREE_COUNT));
+  put_le32(&sector[492], ROOT_CLUSTER + clusters_before(TREE_COUNT));
   put_signature(sector);
 }
 
 static void build_fat_head(uint8_t *sector) {
   put_le32(&sector[0], 0x0FFFFFF8);
   put_le32(&sector[4], END_OF_CHAIN);
-  put_le32(&sector[8], END_OF_CHAIN); /* root directory */
+  for (uint32_t i = 0; i < clusters_before(TREE_COUNT); i++)
+    put_le32(&sector[(ROOT_CLUSTER + i) * FAT_ENTRY_SIZE], END_OF_CHAIN);
 }
 
-static uint32_t metadata_sectors(const Fat32Layout *layout) {
+static uint32_t written_sectors(const Fat32Layout *layout) {
   return RESERVED_SECTORS + FAT_COUNT * layout->sectors_per_fat +
-         SECTORS_PER_CLUSTER;
+         FAT32_CLEARED_CLUSTERS * SECTORS_PER_CLUSTER;
 }
 
-/* Fills buffer with what sectors first to first + count - 1 of the partition
- * must hold. */
 static void build_sectors(const Fat32Layout *layout, uint32_t first,
                           uint32_t count, uint8_t *buffer) {
   const uint32_t second_fat = RESERVED_SECTORS + layout->sectors_per_fat;
+  const uint32_t data = second_fat + layout->sectors_per_fat;
 
   memset(buffer, 0, count * SECTOR_SIZE);
   for (uint32_t i = 0; i < count; i++) {
@@ -203,6 +305,8 @@ static void build_sectors(const Fat32Layout *layout, uint32_t first,
       build_fsinfo(layout, sector);
     else if (number == RESERVED_SECTORS || number == second_fat)
       build_fat_head(sector);
+    else if (number >= data)
+      build_data(number - data, sector);
   }
 }
 
@@ -218,7 +322,7 @@ static void report(const Fat32Disk *disk, uint32_t done, uint32_t total) {
 
 int fat32_write(const Fat32Disk *disk, const Fat32Layout *layout,
                 uint8_t *work) {
-  uint32_t total = metadata_sectors(layout);
+  uint32_t total = written_sectors(layout);
 
   for (uint32_t done = 0; done < total;) {
     uint32_t count = chunk_size(done, total);
@@ -229,7 +333,7 @@ int fat32_write(const Fat32Disk *disk, const Fat32Layout *layout,
     report(disk, done, total);
   }
 
-  /* The MBR goes last, so it never points at a half-written partition. */
+  /* mbr last */
   memcpy(work, layout->mbr, SECTOR_SIZE);
   if (disk->write(disk->ctx, 0, work, 1) < 0)
     return FAT32_ERR_WRITE;
@@ -238,7 +342,7 @@ int fat32_write(const Fat32Disk *disk, const Fat32Layout *layout,
 
 int fat32_verify(const Fat32Disk *disk, const Fat32Layout *layout,
                  uint8_t *work, uint8_t *expected) {
-  uint32_t total = metadata_sectors(layout);
+  uint32_t total = written_sectors(layout);
 
   if (disk->read(disk->ctx, 0, work, 1) < 0)
     return FAT32_ERR_READ;

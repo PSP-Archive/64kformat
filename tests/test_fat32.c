@@ -1,6 +1,6 @@
-/* Host tests for the FAT32 writer and the firmware names. */
 #include "../cfw.h"
 #include "../fat32.h"
+#include "../tree.h"
 #include "fake_psp.h"
 #include <stdio.h>
 
@@ -24,8 +24,8 @@ typedef struct {
   int fd;
   uint32_t card_sectors;
   int reads, writes;
-  int fail_read_at, fail_write_at; /* 1 is the first call, 0 never fails */
-  int drop_writes_from;            /* reports success and stores nothing */
+  int fail_read_at, fail_write_at; /* 0 = never */
+  int drop_writes_from;
   uint32_t lowest_write, highest_write;
 } FakeCard;
 
@@ -65,8 +65,6 @@ static Fat32Disk disk_for(FakeCard *card) {
 
 static void put32(uint8_t *p, uint32_t number) { memcpy(p, &number, 4); }
 
-/* Makes a sparse card with one FAT32 partition. dirt fills the first
- * dirty_sectors with 0xFF, the state a used card can be in. */
 static FakeCard make_card(const char *path, uint64_t bytes, uint32_t start,
                           uint32_t dirty_sectors) {
   uint8_t mbr[SECTOR_SIZE] = {0}, boot[SECTOR_SIZE] = {0};
@@ -106,7 +104,7 @@ static int format(FakeCard *card, Fat32Layout *layout) {
   return error;
 }
 
-/* The 2025 formula, which forgot the two reserved FAT entries. */
+/* 2025 formula */
 static uint32_t legacy_sectors_per_fat(uint32_t sectors) {
   uint64_t spf = 4ULL * (sectors - 32) / (128 * 512 + 8) + 1;
   for (int i = 0; i < 8; i++) {
@@ -138,7 +136,6 @@ static void test_geometry(void) {
       return;
     }
     if (legacy != layout.sectors_per_fat) {
-      /* Only allowed to differ where the 2025 FAT was too short. */
       uint32_t clusters = (layout.sectors - 32 - 2 * legacy) / 128;
       CHECK((clusters + 2ULL) * 4 > legacy * 512ULL);
       corrected++;
@@ -154,7 +151,15 @@ static void test_geometry(void) {
   CHECK(fat32_geometry(0xFFFFFFFF, 2, &layout) == FAT32_ERR_TOO_BIG);
 }
 
-/* The MBR and the 32 reserved sectors must match the 2025 release. */
+static void test_repeat_keeps_size(void) {
+  Fat32Layout first, second;
+
+  CHECK(fat32_geometry(8192, 62325760, &first) == FAT32_OK);
+  CHECK(fat32_geometry(first.start, first.sectors, &second) == FAT32_OK);
+  CHECK(second.sectors == first.sectors);
+  CHECK(second.clusters == first.clusters);
+}
+
 static void test_same_as_2025(const char *path, uint64_t bytes) {
   static uint8_t before[33 * SECTOR_SIZE], after[33 * SECTOR_SIZE];
   uint8_t mbr_before[SECTOR_SIZE], mbr_after[SECTOR_SIZE];
@@ -173,7 +178,12 @@ static void test_same_as_2025(const char *path, uint64_t bytes) {
   pread(card.fd, after, sizeof(after), 500 * SECTOR_SIZE);
   close(card.fd);
 
-  /* The volume serial is random. */
+  /* 2025 made the folders later */
+  memcpy(&before[SECTOR_SIZE + 488], &after[SECTOR_SIZE + 488], 8);
+  memcpy(&before[7 * SECTOR_SIZE + 488], &after[7 * SECTOR_SIZE + 488], 8);
+  memset(&before[32 * SECTOR_SIZE + 12], 0, SECTOR_SIZE - 12);
+  memset(&after[32 * SECTOR_SIZE + 12], 0, SECTOR_SIZE - 12);
+  /* random serial */
   memcpy(&before[67], &after[67], 4);
   memcpy(&before[6 * SECTOR_SIZE + 67], &after[6 * SECTOR_SIZE + 67], 4);
   CHECK(memcmp(mbr_before, mbr_after, SECTOR_SIZE) == 0);
@@ -234,7 +244,6 @@ static void test_refusals(const char *path) {
   pwrite(card.fd, exfat, SECTOR_SIZE, 8192 * SECTOR_SIZE);
   CHECK(refuse(&card) == FAT32_ERR_NO_FAT);
 
-  /* The 2025 code read the MBR from the boot sector on a card like this. */
   card = make_card(path, 8 * GIB, 8192, 0);
   uint8_t boot[SECTOR_SIZE];
   pread(card.fd, boot, SECTOR_SIZE, 8192 * SECTOR_SIZE);
@@ -261,7 +270,8 @@ static void test_ipl_gap(const char *path) {
   pread(card.fd, after, sizeof(after), SECTOR_SIZE);
   CHECK(memcmp(gap, after, sizeof(gap)) == 0);
   CHECK(card.lowest_write == 500);
-  CHECK(card.highest_write == 500 + 32 + 2 * layout.sectors_per_fat + 128);
+  CHECK(card.highest_write == 500 + 32 + 2 * layout.sectors_per_fat +
+                                  FAT32_CLEARED_CLUSTERS * 128);
   close(card.fd);
 }
 
@@ -286,7 +296,6 @@ static void test_cfw(void) {
   CHECK(strcmp(tiny, "ARK-5 5") == 0);
 }
 
-/* Formats path for the shell script, which runs fsck.fat and mtools on it. */
 static int make_image(const char *mode, const char *path, uint64_t gib) {
   Fat32Layout layout;
   FakeCard card = make_card(path, gib * GIB, 8192, 60000);
@@ -306,6 +315,51 @@ static int make_image(const char *mode, const char *path, uint64_t gib) {
   return error != 0;
 }
 
+static uint32_t clusters_in_tree(void) {
+  uint32_t count = 0;
+  for (uint32_t i = 0; i < TREE_COUNT; i++)
+    count += !TREE[i].text || TREE[i].text[0];
+  return count;
+}
+
+static void test_tree(void) {
+  CHECK(clusters_in_tree() <= 126);
+  for (uint32_t i = 0; i < TREE_COUNT; i++) {
+    uint32_t children = 0;
+    for (uint32_t j = 1; j < TREE_COUNT; j++)
+      if (TREE[j].parent == i)
+        children += TREE[j].long_name ? 2 : 1;
+    CHECK(children + (i ? 2 : 0) < 16);
+    CHECK(TREE[i].text == NULL || children == 0);
+    CHECK(i == 0 || TREE[i].parent < i);
+    CHECK(i == 0 || strlen(TREE[i].name) == 11);
+    CHECK(!TREE[i].long_name || strlen(TREE[i].long_name) <= 13);
+    CHECK(!TREE[i].text || strlen(TREE[i].text) <= 65536);
+  }
+}
+
+static void test_old_data_cleared(const char *path) {
+  static uint8_t zero[128 * SECTOR_SIZE], cluster[128 * SECTOR_SIZE];
+  const uint32_t dirty_sectors = 100000;
+  Fat32Layout layout;
+  FakeCard card = make_card(path, 8ULL << 30, 8192, dirty_sectors);
+
+  CHECK(format(&card, &layout) == FAT32_OK);
+  uint32_t first = layout.start + 32 + 2 * layout.sectors_per_fat;
+  uint32_t used = clusters_in_tree();
+  CHECK(used < FAT32_CLEARED_CLUSTERS);
+  for (uint32_t i = used; i < FAT32_CLEARED_CLUSTERS; i++) {
+    pread(card.fd, cluster, sizeof(cluster),
+          (off_t)(first + i * 128) * SECTOR_SIZE);
+    CHECK(memcmp(cluster, zero, sizeof(zero)) == 0);
+  }
+  pread(card.fd, cluster, sizeof(cluster),
+        (off_t)(first + FAT32_CLEARED_CLUSTERS * 128) * SECTOR_SIZE);
+  CHECK(cluster[0] == 0xFF);
+  close(card.fd);
+  unlink(path);
+}
+
 int main(int argc, char **argv) {
   if (argc == 4)
     return make_image(argv[1], argv[2], strtoull(argv[3], NULL, 10));
@@ -317,12 +371,15 @@ int main(int argc, char **argv) {
 
   const char *path = argv[1];
   test_geometry();
+  test_repeat_keeps_size();
   for (uint64_t gib = 8; gib <= 512; gib *= 4)
     test_same_as_2025(path, gib * GIB);
   test_failures(path);
   test_refusals(path);
   test_ipl_gap(path);
+  test_old_data_cleared(path);
   test_cfw();
+  test_tree();
   unlink(path);
   printf("  %d checks, %d failures\n", checks, failures);
   return failures != 0;

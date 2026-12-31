@@ -20,7 +20,6 @@
 #include "cfw.h"
 #include "fat32.h"
 #include "hwdetect.h"
-#include "readme.h"
 #include <libpspexploit.h>
 #include <pspctrl.h>
 #include <pspdebug.h>
@@ -33,10 +32,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-PSP_MODULE_INFO("64kFormat", 0, 1, 2);
+PSP_MODULE_INFO("64kFormat", 0, 1, 3);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 
 #define CARD_DEVICE "msstor:"
+#define READING_TIME_US 5000000
+#define POWER_OFF_TIME_US 10000000
 
 #define printf pspDebugScreenPrintf
 #define RGB(r, g, b) ((r) | ((g) << 8) | ((b) << 16))
@@ -101,14 +102,6 @@ static void fail_exit(const char *fmt, ...) {
   sceKernelExitGame();
 }
 
-static inline int MScmIsMediumInserted(void) {
-  int status;
-  int ret = sceIoDevctl("mscmhc0:", 0x02025806, 0, 0, &status, sizeof(status));
-  if (ret < 0 || status != 1)
-    return 0;
-  return 1;
-}
-
 int exit_cb(int arg1, int arg2, void *common) {
   if (is_formatting)
     is_exit_requested = 1;
@@ -155,7 +148,8 @@ static int format_card(void) {
   LOG("new: start=%u sectors=%u clusters=%u fat=%u\n", layout.start,
       layout.sectors, layout.clusters, layout.sectors_per_fat);
 
-  sceIoUnassign("ms0:");
+  sceIoSync("ms0:", 0);
+  LOG("unmount: 0x%08x\n", sceIoUnassign("ms0:"));
   sceKernelDelayThread(2000000);
 
   error = card_open(&card, CARD_DEVICE, PSP_O_RDWR);
@@ -186,67 +180,17 @@ static int format_card(void) {
   return error;
 }
 
-/* The power switch and the home menu must not cut a write short. */
 static int do_format_ms(void) {
   is_formatting = 1;
   scePowerLock(0);
   int error = format_card();
   scePowerUnlock(0);
+  if (error == FAT32_OK)
+    return error;
   is_formatting = 0;
   if (is_exit_requested)
     sceKernelExitGame();
   return error;
-}
-
-void create_default_dirs(void) {
-  // ark4 dirs cus tk asked
-  // idk
-  LOG("dirs: create\n");
-  const char *dirs[] = {"ms0:/ISO",
-                        "ms0:/ISO/VIDEO",
-                        "ms0:/MUSIC",
-                        "ms0:/PICTURE",
-                        "ms0:/VIDEO",
-                        "ms0:/SEPLUGINS",
-                        "ms0:/MP_ROOT",
-                        "ms0:/MP_ROOT/100MNV01",
-                        "ms0:/MP_ROOT/101ANV01",
-                        "ms0:/PSP",
-                        "ms0:/PSP/COMMON",
-                        "ms0:/PSP/GAME",
-                        "ms0:/PSP/RSSCH",
-                        "ms0:/PSP/RSSCH/IMPORT",
-                        "ms0:/PSP/SAVEDATA",
-                        "ms0:/PSP/SAVEDATA/ARK_01234",
-                        "ms0:/PSP/SYSTEM",
-                        "ms0:/PSP/THEME"};
-  for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
-    int res = sceIoMkdir(dirs[i], 0777);
-    LOG("mkdir %s: 0x%08x\n", dirs[i], res);
-    sceIoSync("ms0:", 0);
-  }
-  const char *files[] = {"ms0:/SEPLUGINS/plugins.txt"};
-  for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
-    SceUID fd =
-        sceIoOpen(files[i], PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
-    if (fd >= 0) {
-      LOG("file %s: fd=0x%08x\n", files[i], fd);
-      sceIoClose(fd);
-      sceIoSync("ms0:", 0);
-    } else {
-      LOG("file %s: fail 0x%08x\n", files[i], fd);
-    }
-  }
-  SceUID fd = sceIoOpen("ms0:/readme.txt",
-                        PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
-  if (fd >= 0) {
-    LOG("readme: writing fd=0x%08x\n", fd);
-    sceIoWrite(fd, readme_text, strlen(readme_text));
-    sceIoClose(fd);
-    sceIoSync("ms0:", 0);
-  } else {
-    LOG("readme: fail 0x%08x\n", fd);
-  }
 }
 
 int read_firmware_version(char *out, int outlen) {
@@ -280,6 +224,45 @@ int read_firmware_version(char *out, int outlen) {
   }
   out[0] = '\0';
   return -1;
+}
+
+static void show_next_boot_help(void) {
+  SceCtrlData pad;
+
+  pspDebugScreenClear();
+  pspDebugScreenSetTextColor(COL_GREEN);
+  printf("format complete.\n\n");
+  pspDebugScreenSetTextColor(COL_ORANGE);
+  printf("READ THIS BEFORE YOU TURN THE PSP ON AGAIN\n\n");
+  pspDebugScreenSetTextColor(COL_WHITE);
+  printf("if you had ARK installed, the next boot can freeze, because\n"
+         "the ARK files on the card are gone. to put them back:\n\n"
+         "1. if it freezes, hold the power switch until the psp is off.\n\n"
+         "2. hold HOME (the PS button on newer models) and turn the psp\n"
+         "   on. keep holding it until the psp menu shows. this starts\n"
+         "   the official firmware, not ARK.\n\n"
+         "3. connect usb and copy your ARK_01234 folder to\n"
+         "   PSP/SAVEDATA/ on the card.\n\n"
+         "4. turn the psp off, then on again without HOME.\n\n"
+         "no ARK? then just turn the psp on as usual.\n\n");
+  sceKernelDelayThread(READING_TIME_US);
+
+  pspDebugScreenSetTextColor(COL_GREEN);
+  printf("press START when you have read this. the psp then turns off.\n");
+  do {
+    sceCtrlReadBufferPositive(&pad, 1);
+  } while (pad.Buttons & PSP_CTRL_START);
+  do {
+    sceCtrlReadBufferPositive(&pad, 1);
+  } while (!(pad.Buttons & PSP_CTRL_START));
+}
+
+static void power_off(void) {
+  printf("turning off...\n");
+  scePowerRequestStandby();
+  sceKernelDelayThread(POWER_OFF_TIME_US);
+  printf("still on? hold the power switch until it turns off.\n");
+  sceKernelSleepThread();
 }
 
 int main(int argc, char *argv[]) {
@@ -416,51 +399,8 @@ int main(int argc, char *argv[]) {
   if (format_result < 0) {
     fail_exit("failed: %s", fat32_error_text(format_result));
   } else {
-    pspDebugScreenSetTextColor(COL_GREEN);
-    printf("format successful!\n");
-    sceIoSync("msstor:", 0);
-    sceKernelDelayThread(500000);
-    int stop_res = sceIoDevctl("msstor:", 0x02415821, NULL, 0, NULL, 0);
-    LOG("msstor stop: 0x%08x\n", stop_res);
-    sceKernelDelayThread(1500000);
-    pspDebugScreenSetTextColor(COL_RED);
-    printf("please remove and re-insert the memory stick, then press x.\n");
-    SceCtrlData pad;
-    do {
-      sceCtrlReadBufferPositive(&pad, 1);
-    } while (!(pad.Buttons & PSP_CTRL_CROSS));
-    sceKernelDelayThread(500000);
-    while (!MScmIsMediumInserted()) {
-      sceKernelDelayThread(100000);
-    }
-    pspDebugScreenSetTextColor(COL_DARKGREY);
-    printf("memory detected...\n");
-    sceKernelDelayThread(3000000);
-    int res =
-        sceIoAssign("ms0:", "msstor0p1:", "fatms0:", IOASSIGN_RDWR, NULL, 0);
-    if (res < 0) {
-      fail_exit("failed: assign: 0x%08x", res);
-    } else {
-      LOG("assign: OK\n");
-      sceKernelDelayThread(200000);
-      getstorinfo("ms0:");
-      LOG("cluster=%u total=%llu free=%llu\n", stor_cluster, stor_total,
-          stor_free);
-      if (stor_cluster != (64U * 1024U)) {
-        fail_exit("failed: cluster: %u (expected 65536)", stor_cluster);
-      }
-      pspDebugScreenSetTextColor(COL_GREEN);
-      printf("creating default directories...\n");
-      create_default_dirs();
-      printf("directories created.\n");
-    }
-    pspDebugScreenSetTextColor(COL_GREEN);
-    printf("format complete. exiting in 5...\n");
-    sceKernelDelayThread(5000000);
-    sceIoSync("msstor:", 0);
-    sceIoUnassign("ms0:");
-    sceKernelDelayThread(200000);
-    sceKernelExitGame();
+    show_next_boot_help();
+    power_off();
   }
   return 0;
 }

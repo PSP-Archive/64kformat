@@ -7,6 +7,9 @@
 #define FAT32_WORK_SECTORS 128
 #define FAT32_WORK_SIZE (FAT32_WORK_SECTORS * SECTOR_SIZE)
 
+/* psp mkdir can leave old data in 64k clusters */
+#define FAT32_CLEARED_CLUSTERS 256
+
 enum {
   FAT32_OK = 0,
   FAT32_ERR_READ = -1,
@@ -19,7 +22,6 @@ enum {
   FAT32_ERR_MISMATCH = -8,
 };
 
-/* read and write return 0, or a negative number if any sector failed. */
 typedef struct {
   int (*read)(void *ctx, uint32_t lba, void *buffer, uint32_t sectors);
   int (*write)(void *ctx, uint32_t lba, const void *buffer, uint32_t sectors);
@@ -41,7 +43,6 @@ typedef struct {
 int fat32_geometry(uint32_t old_start, uint32_t old_sectors,
                    Fat32Layout *layout);
 
-/* work and expected are FAT32_WORK_SIZE bytes. fat32_plan never writes. */
 int fat32_plan(const Fat32Disk *disk, uint32_t volume_id, Fat32Layout *layout,
                uint8_t *work);
 

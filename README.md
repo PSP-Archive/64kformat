@@ -27,24 +27,21 @@ Format your PSP memory stick to FAT32 with 64KB clusters for significantly impro
 
 [Download](https://the-sauna.icu/64kformat/)
 
-It shows your PSP model, firmware and CFW (ARK-4 and ARK-5 by version), then asks for a button code before it writes anything. After writing, it reads everything back and checks it. The PSPgo and the PS Vita are refused. The card has to be bigger than 4 GB.
+Needs a card bigger than 4 GB. Not for the PSPgo or the PS Vita. The PSP turns off when it is done.
 
-If ARK runs from the card, back up `PSP/SAVEDATA/ARK_01234` first and copy it back afterwards.
+## ARK
+
+Back up `PSP/SAVEDATA/ARK_01234` first. The next boot can freeze without it:
+
+1. Hold the power switch until the PSP is off.
+2. Hold HOME (the PS button on newer models) while you turn it on, until the menu shows. This boots official firmware.
+3. Copy `ARK_01234` back to `PSP/SAVEDATA/` over USB.
+4. Turn the PSP off, then on again without HOME.
 
 ## Building
 
-You need [pspdev](https://github.com/pspdev/pspdev/releases) from October 2026 or later. `libpspexploit` now lives in [psp-cfw-sdk](https://github.com/pspdev/psp-cfw-sdk) and comes with it, so the old copy in `libs` is gone.
+Get [pspdev](https://github.com/pspdev/pspdev/releases) (October 2026 or later) and run `./build.sh`.
 
-```
-./build.sh
-```
-
-This makes `64kformat.7z` and `64kformat.zip`.
-
-## Tests
-
-`tests/run_host.sh` formats card images from 8 to 512 GB and checks them with `fsck.fat` and mtools. It also makes every read and write fail in turn, and compares the boot sectors with the 2025 release.
-
-`tests/run_ppsspp.sh PPSSPP BUILD_DIR` runs the PSP build on an image in PPSSPP. Build it with `psp-cmake -DBUILD_PRX=1 -DBUILD_TESTS=1`. The same build makes `psp_probe`, which checks a real PSP over PSPLINK without changing the card.
+Tests: `tests/run_host.sh`
 
 ### Big shoutouts to turan, shinz and totalkommando for testing, and to the PSP homebrew community for their support.

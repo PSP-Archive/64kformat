@@ -1,6 +1,4 @@
-/* Runs on a real PSP over PSPLINK and changes nothing on the card: it reads
- * the model and firmware, plans a format, and rewrites the free sectors in
- * front of the new partition with the bytes they already hold. */
+/* changes nothing on the card */
 #include "../card.h"
 #include "../hwdetect.h"
 #include <libpspexploit.h>

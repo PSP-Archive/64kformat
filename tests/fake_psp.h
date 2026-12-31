@@ -1,7 +1,6 @@
 #ifndef FAKE_PSP_H
 #define FAKE_PSP_H
 
-/* Enough of the PSP API to run the 2025 formatter against an image file. */
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>

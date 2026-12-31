@@ -1,6 +1,5 @@
 #!/bin/bash
-# Builds the formatter for the host and checks its file systems with fsck.fat
-# and mtools. Needs gcc, dosfstools and mtools.
+# needs gcc, dosfstools and mtools
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -11,7 +10,7 @@ FLAGS=(-std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=unde
 
 gcc -w "${FLAGS[@]}" -c "$ROOT/tests/legacy/format_2025.c" -o "$TMP/legacy.o"
 gcc -Wall -Wextra -Wno-unused-result "${FLAGS[@]}" "$ROOT/tests/test_fat32.c" \
-  "$ROOT/fat32.c" "$ROOT/cfw.c" "$TMP/legacy.o" -o "$TMP/test_fat32"
+  "$ROOT/fat32.c" "$ROOT/tree.c" "$ROOT/cfw.c" "$TMP/legacy.o" -o "$TMP/test_fat32"
 
 echo "unit tests"
 "$TMP/test_fat32" "$TMP/card.img"
@@ -49,7 +48,9 @@ check_new() {
   grep -q '65536 bytes per cluster' "$part.log"
   head -c 300000 /dev/urandom >"$part.file"
   export MTOOLS_SKIP_CHECK=1
-  mmd -i "$part" ::/PSP ::/PSP/GAME
+  mdir -b -/ -i "$part" ::/ | LC_ALL=C sort >"$part.list"
+  diff "$ROOT/tests/new_card.txt" "$part.list"
+  mmd -i "$part" ::/PSP/GAME/TEST
   mcopy -i "$part" "$part.file" ::/PSP/GAME/TEST.BIN
   mcopy -i "$part" ::/PSP/GAME/TEST.BIN "$part.back"
   cmp "$part.file" "$part.back"

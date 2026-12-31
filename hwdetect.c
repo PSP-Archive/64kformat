@@ -171,7 +171,7 @@ static void detect_cfw(void) {
   hw_cfw.minor = call_version(NID_HEN_GET_VERSION);
   hw_cfw.micro = call_version(NID_HEN_GET_MINOR_VERSION);
 
-  /* ARK-5 moved this export to its own library. */
+  /* ark-5 */
   ARKConfig *(*get_config)(ARKConfig *) =
       (void *)find_system_control("ArkCtrl", NID_ARK_GET_CONFIG);
   if (!get_config)
@@ -216,7 +216,6 @@ static void kmain(void) {
   _sceKernelExitDeleteThread = (void *)pspXploitFindFunction(
       "sceThreadManager", "ThreadManForUser", 0x809CE29B);
 
-  /* hw_model stays empty when a lookup fails, and main() stops there. */
   int is_complete = _sceSysregGetTachyonVersion && _sceSysconGetBaryonVersion &&
                     _sceSysconGetPommelVersion && _sceIdStorageLookup &&
                     _sceKernelGetModel && _sceKernelDelayThread &&
